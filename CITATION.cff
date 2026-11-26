@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite the paper."
+title: "Lex-leader symmetry breaking in Lean, in the generality SAT searches use"
+version: "1.0.0"
+repository-code: "https://github.com/tommac/lex-leader-lean"
+license: CC-BY-4.0
+authors:
+  - family-names: "Maciejewski"
+    given-names: "Tom"
+    orcid: "https://orcid.org/0009-0004-5702-5302"
+doi: "10.5281/zenodo.24572618"
+keywords:
+  - "symmetry breaking"
+  - "lex-leader constraints"
+  - "SAT"
+  - "proof certificates"
+  - "Lean"
+  - "Conway's 99-graph problem"
+preferred-citation:
+  type: generic
+  title: "Lex-leader symmetry breaking in Lean, in the generality SAT searches use"
+  authors:
+    - family-names: "Maciejewski"
+      given-names: "Tom"
+      orcid: "https://orcid.org/0009-0004-5702-5302"
+  year: 2026
+  notes: "Preprint"
+  doi: "10.5281/zenodo.24572618"

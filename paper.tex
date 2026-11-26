@@ -1,0 +1,405 @@
+\documentclass[11pt]{amsart}
+\usepackage[margin=1.2in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs}
+\usepackage[colorlinks,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\newcommand{\lex}{\le_{\mathrm{lex}}}
+\newcommand{\B}{\{0,1\}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\srg}{\operatorname{srg}}
+
+\title[Lex-leader symmetry breaking in Lean]{Lex-leader symmetry breaking in Lean,\\
+in the generality SAT searches use}
+\author{Tom Maciejewski}
+\address{Independent researcher, New Jersey, USA}
+\email{tommaciejewski4@gmail.com}
+\subjclass[2020]{68V15, 68R05, 03B70}
+\keywords{symmetry breaking, lex-leader constraints, SAT, proof certificates,
+Lean, Conway's 99-graph problem}
+
+\begin{document}
+
+\begin{abstract}
+A SAT refutation with a checked proof certificate shows that a formula is
+unsatisfiable. When the formula contains lex-leader symmetry-breaking
+constraints, the certificate says nothing about the step back to the
+original problem: that adding those constraints did not remove every
+solution. In practice the constraints are added for a few chosen group
+elements rather than the whole group, are often truncated to a prefix of the
+variables, compare the variables in a custom order, and sit next to further
+constraints that are themselves symmetric. We give a Lean~4 proof that all of this is sound: for a group $G$ of permutations of the positions of an assignment, a $G$-invariant constraint, one fixed comparison order and any list of pairs (group element, prefix length), adding the corresponding lex-leader constraints preserves satisfiability, and conjunctions with invariant side constraints of two common shapes are covered. We prove in
+Lean that the two hypotheses most easily broken in practice cannot be
+dropped: on two variables, a constraint that is not invariant, or two
+comparison orders in one instance, already lose every solution. Finally we
+instantiate the theorem at the wreath product $S_2\wr S_7$ of order
+$645{,}120$ acting on $3486$ variables, the setting of a recent SAT bound for
+Conway's 99-graph problem; the instantiation holds for every numbering of the
+variables. The mathematics is classical, and lex-leader soundness for CNF has been formalized before, in PVS. What is new is a Lean statement in the form in which SAT searches use it, with its boundary marked.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+
+Many recent results in combinatorics rest on a SAT solver's report that a
+formula is unsatisfiable, backed by a clausal proof (DRAT or
+LRAT~\cite{DratTrim,LratCheck}) that an independent checker accepts. Some of
+those checkers are themselves formally verified, for example
+\code{cake\_lpr}~\cite{CakeLpr}. A checked proof establishes one thing: this
+file is unsatisfiable. The argument from the file back to the mathematical
+statement has to be made separately, and it usually has two parts. One is
+the encoding, which says that the clauses express the problem. The other is
+symmetry breaking: most such formulas carry extra clauses that rule out all
+but a few members of each class of equivalent solutions, and one has to know
+that at least one member of every class survives.
+
+The standard device is the lex-leader constraint of Crawford, Ginsberg, Luks
+and Roy~\cite{Crawford}. If a group $G$ permutes the variables and preserves
+the constraints, then every orbit of solutions contains a lexicographically
+least element $y$, and $y\lex y\circ g$ for every $g\in G$. So the constraints
+$y\lex y\circ g$ may be added without losing satisfiability. The proof is
+three lines. In use, though, the constraint set is rarely the textbook one:
+\begin{enumerate}
+\item the constraints are added for a list of group elements, often a few
+dozen out of a group of hundreds of thousands, not for the whole group;
+\item each constraint may be cut off after a prefix of the variables, with a
+different length for each element, to keep the clause count down;
+\item the variables are compared in a custom order chosen for the solver,
+not in their numbering;
+\item the formula contains further constraints, such as cardinality bounds
+used to split the search, which have to be invariant as well.
+\end{enumerate}
+Each of these steps is easy to justify on paper and easy to get wrong in
+code. Mixing two comparison orders in one instance, or adding a side
+constraint that is not invariant, is unsound, and nothing in the solver or the
+proof checker would notice.
+
+This note gives a Lean~4~\cite{Lean4} proof, on top of Mathlib~\cite{Mathlib},
+of a theorem that covers (1)--(3) at once (Theorem~\ref{thm:main}) and extends to (4) through closure of invariance under conjunction, proofs in Lean that the invariance hypothesis and the single-order hypothesis
+cannot be dropped (Propositions~\ref{prop:invariance}
+and~\ref{prop:orders}), and an instantiation at the symmetry group of a SAT
+bound for Conway's 99-graph problem (Theorem~\ref{thm:wreath}). The general theorem, the side-constraint lemmas and the group action were written for that bound~\cite{Hexagons}, which uses them; the necessity results and the instantiation for every numbering are new here. Section~\ref{sec:boundary}
+states exactly what remains outside Lean.
+
+\section{The theorem}\label{sec:theorem}
+
+\subsection*{Assignments and the order}
+An assignment of $n$ variables is a map $x\colon\{0,\dots,n-1\}\to\B$, in
+Lean a function $\code{Fin}\ n\to\code{Bool}$; positions $i,j$ below range over $\{0,\dots,n-1\}$. We compare assignments by first
+difference, with $0<1$ and position $0$ the most significant:
+\[
+  x\lex y \iff x=y \ \text{ or }\ \exists i\colon\ x_i=0,\ y_i=1,\ x_j=y_j\ \text{for all } j<i.
+\]
+This is the order expressed by the usual lex-leader clauses. The Lean development proves that it is reflexive, transitive and total (\code{LexLe.refl}, \code{lexLe\_trans}, \code{lexLe\_total}; antisymmetry is not needed and not proved) and that every nonempty finite set of assignments has a least element (\code{exists\_lexLe\_min}).
+
+A permutation $p$ of the positions acts on assignments by
+$x\mapsto x\circ p$, so $(x\circ p)_i=x_{p(i)}$; then
+$(x\circ p)\circ q=x\circ(pq)$, where $pq$ means $p$ after $q$. A constraint
+is any predicate $C$ on assignments. For a set $S$ of permutations, $C$ is
+\emph{$S$-invariant} if $C(x)$ implies $C(x\circ p)$ for every $p\in S$.
+
+\subsection*{Prefix windows and orders}
+For a natural number $L$ the \emph{window} $L$ comparison $x\lex^{L}y$ is the same test
+restricted to the positions $i<L$: either $x_i=y_i$ for all $i<L$, or there
+is a first difference at some $i<L$ with $x_i=0$ and $y_i=1$. A full
+comparison implies every windowed one (\code{LexLe.prefixLexLe}), and window $n$ is the full comparison (\code{prefixLexLe\_top\_iff}); so is any window $L\ge n$.
+
+A comparison order is a permutation $o$ of the positions: the most
+significant position is $o(0)$, then $o(1)$, and so on. Comparing $y$ with
+its image $y\circ g$ in the order $o$ means comparing the sequences
+$k\mapsto y_{o(k)}$ and $k\mapsto y_{g(o(k))}$, that is, $y\circ o$ with
+$y\circ(go)$.
+
+\begin{theorem}[\code{lexLeader\_mixed\_equisat\_order}]\label{thm:main}
+Let $S$ be a finite nonempty set of permutations of $\{0,\dots,n-1\}$ closed
+under composition, let $C$ be an $S$-invariant constraint, let $o$ be a
+permutation of the positions, and let $(g_1,L_1),\dots,(g_m,L_m)$ be any list
+with every $g_k\in S$. Then $C$ is satisfiable if and only if some $y$
+satisfies
+\[
+  C(y)\quad\text{and}\quad y\circ o\ \lex^{L_k}\ y\circ(g_ko)\quad\text{for } k=1,\dots,m.
+\]
+\end{theorem}
+
+\begin{proof}
+One direction is trivial. For the other, first let $o$ be the identity. Given
+$C(x)$, let $y=x\circ p_0$ be the least element of the finite nonempty set
+$\{x\circ p:p\in S\}$. Then $C(y)$ by invariance. For $g\in S$ we have
+$y\circ g=x\circ(p_0g)$, which lies in the same set because $S$ is closed, so
+$y\lex y\circ g$, and therefore $y\lex^{L}y\circ g$ for every $L$. For a
+general $o$, apply this to the conjugated set $o^{-1}So$, which is again
+closed, and to the constraint $z\mapsto C(z\circ o^{-1})$, which is
+$o^{-1}So$-invariant; then translate back by $o$.
+\end{proof}
+
+The Lean statement is the same, with the list given as a \code{List} of pairs
+and the windows as natural numbers; Lean proves it in the form displayed. Two special cases are separate theorems: $o=1$ with arbitrary windows (\code{lexLeader\_mixed\_equisat}), and $o=1$ with full comparisons for a finite set $T\subseteq S$ of elements (\code{lexLeader\_equisat}).
+
+\begin{remark}\label{rem:group}
+The hypothesis on $S$ looks weaker than ``$S$ is a group'', but it is not: a
+finite nonempty set of permutations that is closed under composition contains
+the identity and every inverse, because $p^{\operatorname{ord}(p)}=1$ and
+$p^{-1}=p^{\operatorname{ord}(p)-1}$. This is proved in Lean as
+\code{one\_mem\_of\_mul\_closed} and \code{inv\_mem\_of\_mul\_closed}. In the
+same way, invariance in one direction is invariance in both: if $C(x)$
+implies $C(x\circ p)$ for all $p$ in a group, then also $C(x\circ p)$ implies
+$C(x)$. We state the hypotheses in the weak form only because that is what
+one checks.
+\end{remark}
+
+\subsection*{Side constraints}
+Constraints added to split or bound a search (item 4 above) are covered by
+taking $C$ to be their conjunction with the base problem: a conjunction of
+$S$-invariant constraints is $S$-invariant (\code{SInvariant.and},
+\code{SInvariant.all}), and \code{gradedInvariant\_equisat} is
+Theorem~\ref{thm:main} for $C=\mathrm{Base}\wedge\mathrm{Extra}$. Two shapes
+of side constraint are proved invariant once and for all.
+\begin{itemize}
+\item \emph{Fixed values.} ``$x$ agrees with a fixed assignment $v$ on a set
+$U$ of positions'' is invariant if every $p\in S$ maps $U$ into itself and
+$v_{p(i)}=v_i$ for $i\in U$ (\code{agreesOn\_sInvariant}).
+\item \emph{Counts.} Suppose some positions are assigned to blocks, and every $p\in S$ permutes the blocks: there is a permutation $\sigma$ of the block labels such that $p(i)$ lies in block $\sigma(b)$ whenever $i$ lies in block $b$, and $p(i)$ lies in no block whenever $i$ lies in none (\code{BlocksPermuted}). Then any condition whatever on the
+multiset of the numbers of true positions in the blocks is invariant
+(\code{counting\_sInvariant}). This covers ``at least $m$ of these variables
+are true'' when the set of variables is $S$-invariant.
+\end{itemize}
+The development also shows that the two invariance lemmas fail without the block hypothesis and without the hypothesis on $v$ (\code{counting\_needs\_blocksPermuted}, \code{agreesOn\_needs\_hv}): on four and on two positions, the side constraint holds at an assignment and fails at its image.
+
+\section{Two hypotheses that cannot be dropped}\label{sec:necessary}
+
+Let $\tau$ be the transposition of the two positions of an assignment
+$x=(x_0,x_1)$, and $S=\{1,\tau\}$. The lex-leader constraint for $\tau$ in the
+identity order is $(x_0,x_1)\lex(x_1,x_0)$, that is, $x_0\le x_1$.
+
+\begin{proposition}[\code{invariance\_cannot\_be\_dropped}]\label{prop:invariance}
+The constraint $x=(1,0)$ is satisfiable, but no assignment satisfies both it
+and $x\lex x\circ\tau$.
+\end{proposition}
+
+The constraint is not $S$-invariant, and the lex-leader constraint keeps only
+$(0,1)$ from the orbit $\{(1,0),(0,1)\}$. The failure in practice is the same
+in a larger form: a side constraint that fixes some variables in a way that
+is not symmetric under the group can remove precisely the orbit
+representatives that the lex-leader constraints keep.
+
+\begin{proposition}[\code{mixed\_orders\_unsound}]\label{prop:orders}
+The constraint $x_0\ne x_1$ is $S$-invariant and satisfiable. The lex-leader
+constraint for $\tau$ in the identity order keeps only $(0,1)$; in the
+reversed order $o=\tau$ it keeps only $(1,0)$. No assignment satisfies $x_0\ne
+x_1$ and both constraints.
+\end{proposition}
+
+Invariance of $x_0\ne x_1$ is the separate Lean lemma \code{differ\_sInvariant}. Each order by itself is sound by Theorem~\ref{thm:main}; the point is that
+each order has its own orbit minimum. That lex-leader constraints for
+different symmetries must be compatible is standard knowledge in constraint
+programming. Proposition~\ref{prop:orders} is only a minimal witness, proved
+in Lean. In a SAT campaign the risk is concrete: instances for different
+cases of a split are often generated with different orders, and it is easy to
+reuse a clause set built for one order in an instance built for another.
+
+\section{The instantiation at \texorpdfstring{$S_2\wr S_7$}{S2 wr S7}}\label{sec:wreath}
+
+The bound of~\cite{Hexagons} concerns a putative strongly regular graph with
+parameters $(99,14,1,2)$. Fix a vertex. Since $\lambda=1$, its $14$ neighbours fall into $7$ matched pairs; since $\mu=2$, each of the $84$ vertices at distance two is the second common neighbour of exactly one of the $\binom{14}{2}-7=84$ non-adjacent pairs of neighbours, which labels it. All adjacencies at the fixed vertex and its neighbours are then determined, and the problem becomes a choice of $\binom{84}{2}=3486$ adjacencies among the labelled vertices~\cite{Hexagons}. None of this reduction is part of the present Lean files. The labelling is unique up to the
+group $G=S_2\wr S_7$ of order $7!\cdot2^7=645{,}120$, which permutes the $7$
+pairs and swaps within each. The Lean file \code{Group.lean} defines, for every
+$(\pi,s)\in S_7\times\B^7$, the permutation of the $14$ neighbours, the
+induced permutations of the $84$ labels and of the $3486$ edge slots, and proves that distinct $(\pi,s)$ give distinct permutations of the $14$ neighbours (\code{sigmaEquiv\_injective2}), that the actions respect the wreath
+multiplication law (\code{sigmaEquiv\_mul}, \code{edgeSlotPerm\_comp}), and that
+there are $3486$ edge slots (\code{card\_edgeSlot}). None of this enumerates
+group elements.
+
+The SAT instance numbers the slots $0,\dots,3485$. Rather than verify the
+numbering, we prove the theorem for all of them.
+
+\begin{theorem}[\code{wreath\_lexLeader\_equisat}]\label{thm:wreath}
+Let $e$ be any bijection from the $3486$ edge slots to $\{0,\dots,3485\}$ (in Lean, $e\colon\code{EdgeSlot}\simeq\code{Fin}\ m$; such an $e$ exists only for $m=3486$), and
+for $(\pi,s)$ let $g_{\pi,s}$ be the induced permutation of positions, i.e.\
+the edge-slot permutation of $(\pi,s)$ transported along $e$. Let $o$ be any
+comparison order, let $C$ be a constraint with $C(x)\Rightarrow C(x\circ
+g_{\pi,s})$ for all $(\pi,s)$, and let $((\pi_k,s_k),L_k)$, $k=1,\dots,r$, be any list.
+Then $C$ is satisfiable if and only if some $y$ satisfies $C(y)$ and $y\circ
+o\lex^{L_k}y\circ(g_{\pi_k,s_k}o)$ for $k=1,\dots,r$. \end{theorem}
+
+\begin{proof}
+The set $\{g_{\pi,s}\}$ is nonempty, and closed under composition because
+$g_{\pi_1,s_1}g_{\pi_2,s_2}=g_{\pi_1\pi_2,\,s'}$ with $s'_a=s_{2,a}\oplus
+s_{1,\pi_2(a)}$. Apply Theorem~\ref{thm:main}.
+\end{proof}
+
+In~\cite{Hexagons} the list consists of $91$ elements of $G$, with full
+windows, under the order that puts the $84$ variables of the canonical
+positions first; $C$ is the conjunction of the strongly regular conditions
+with the cardinality condition ``at least $75$ of the canonical variables are
+true''. The canonical positions form a $G$-invariant set (checked in~\cite{Hexagons} for all $645{,}120$ elements, not proved in Lean), so the cardinality condition is invariant by the counting shape of Section~\ref{sec:theorem}.
+Together with the links of Section~\ref{sec:boundary}, which are tested and not proved, Theorem~\ref{thm:wreath} gives: if some $\srg(99,14,1,2)$ had a vertex at which at least $75$ of the canonical adjacencies hold, the symmetry-broken instance would be satisfiable. The certified refutation says it is not.
+
+\section{What is not proved}\label{sec:boundary}
+
+The theorems above are about predicates on assignments. A SAT instance is a
+file of clauses with auxiliary variables. The following links between the
+two are outside Lean, and in~\cite{Hexagons} they are supported by tests and
+exhaustive finite checks only.
+\begin{enumerate}
+\item \emph{The lex-leader clauses.} That the emitted clauses, projected onto the original variables (that is, with the auxiliary variables for the running equality of prefixes existentially quantified), define $y\circ o\lex^{L}y\circ(go)$. For the transfer of a refutation only one direction is needed: every $y$ satisfying the comparison extends to a model of the clauses.
+\item \emph{The permutations.} That the permutations written into the
+instance are the $g_{\pi,s}$ of Theorem~\ref{thm:wreath}, for some numbering
+$e$. Since the theorem holds for every $e$, what has to be checked is only that
+one numbering is used consistently.
+\item \emph{Invariance of the problem.} That the clauses expressing the
+strongly regular conditions define a $G$-invariant constraint. The theorem
+takes this as a hypothesis.
+\item \emph{Side constraints.} That the canonical positions form a $G$-invariant set, which the counting lemma takes as a hypothesis; and that a cardinality encoding with auxiliary
+variables projects onto the intended condition. The Lean lemma
+\code{sInvariant\_exists} records the form in which this enters (a constraint
+presented as ``there exist values of the auxiliary variables such that\ldots''
+is invariant if every moved solution still has an extension), but proves it
+for no particular encoding.
+\end{enumerate}
+Verified encoders exist for some constraint types~\cite{VerifiedEncodings},
+and end-to-end verifications that include the encoding have been carried out
+for the empty hexagon number~\cite{EmptyHexagon} and for Keller's
+conjecture~\cite{KellerE2E}. We have not done this for the Conway instances.
+
+\section{Related work}\label{sec:related}
+
+Lex-leader constraints were introduced by Crawford, Ginsberg, Luks and
+Roy~\cite{Crawford}. Static symmetry breaking for SAT with a few generators
+or chosen elements is the approach of \code{shatter}~\cite{Shatter} and
+\code{BreakID}~\cite{BreakID}; SAT modulo symmetries~\cite{SMS} instead keeps
+the search canonical dynamically. These works establish soundness on paper. Narv\'aez~\cite{Narvaez} formalized Crawford's construction for CNF formulas in PVS, with symmetries given as automorphisms of a graph of the formula; we do not know of a treatment there of prefix windows, custom orders or side constraints.
+
+Two other routes lead to checked symmetry breaking. One is to certify it per
+instance in the proof itself: symmetry-breaking steps can be expressed in DRAT
+by adding redundant clauses~\cite{HeuleHuntWetzler}, and in the pseudo-Boolean
+proof system of VeriPB with a dominance rule~\cite{BogaertsEtAl}. Then no
+soundness theorem is needed, but the proof must be produced and checked for
+every instance, and the checker must support the rule. The other is to
+verify, in a proof assistant, the symmetry reduction of one particular
+problem, as in the Lean verifications of the empty hexagon
+number~\cite{EmptyHexagon} and of Keller's conjecture~\cite{KellerE2E}; the
+latter splits the symmetry reasoning between Lean and a separate checked proof system. Subercaseaux and Przybocki~\cite{Tarski} check lex-leader clauses for relabellings of operation tables in Lean, and the LeanCSP framework~\cite{LeanCSP} proves symmetry-breaking constraints correct in Lean for whole parametrised families of constraint problems. Our theorem is closest to these. It is proved once, for an arbitrary finite group acting on Boolean positions, and applies to any instance whose constraint set has the stated
+form, at no cost per instance. In exchange the link between clauses and
+predicates (Section~\ref{sec:boundary}) is not covered.
+
+What we add to this work is modest and specific: a Lean statement that combines partial lists of elements, per-element prefix windows, an arbitrary comparison order and invariant side constraints, Lean proofs that the invariance and single-order hypotheses cannot be dropped, and an instantiation that does not depend on how the variables are numbered.
+
+\section{Availability}\label{sec:repro}
+
+The Lean sources are in the ancillary files \code{anc/lean}. They build with
+Lean~4.35.0 and Mathlib~v4.35.0 by \code{lake exe cache get} and
+\code{lake build}, which also prints the axioms of every main theorem. Every
+one depends at most on Lean's three standard axioms \code{propext},
+\code{Classical.choice} and \code{Quot.sound}; no file uses \code{sorry},
+\code{native\_decide} or a new axiom. The development has about $1400$ lines in five files:
+\begin{itemize}
+\item \code{LexLeader.lean}: Theorem~\ref{thm:main};
+\item \code{GradedInvariant.lean}: side constraints;
+\item \code{Group.lean}: the wreath group;
+\item \code{Boundaries.lean}: Remark~\ref{rem:group},
+Propositions~\ref{prop:invariance} and~\ref{prop:orders},
+Theorem~\ref{thm:wreath};
+\item \code{Audit08.lean}: the axiom report.
+\end{itemize} The first three are the files of the artifact
+of~\cite{Hexagons}, which was built on Lean and Mathlib~4.32.2, with two
+changes for the newer Mathlib, listed in \code{anc/lean/README.md}.
+
+\begin{thebibliography}{99}
+
+\bibitem{Shatter}
+F.~A. Aloul, I.~L. Markov and K.~A. Sakallah, Shatter: efficient
+symmetry-breaking for Boolean satisfiability, in \emph{Proc. 40th Design
+Automation Conference (DAC 2003)}, ACM, 2003, 836--839.
+
+\bibitem{BogaertsEtAl}
+B.~Bogaerts, S.~Gocht, C.~McCreesh and J.~Nordstr\"om, Certified dominance
+and symmetry breaking for combinatorial optimisation, \emph{J. Artificial
+Intelligence Res.} \textbf{77} (2023), 1539--1589.
+
+\bibitem{VerifiedEncodings}
+C.~Codel, J.~Avigad and M.~J.~H. Heule, Verified encodings for SAT solvers,
+in \emph{Proc. FMCAD 2023}, TU Wien Academic Press, 2023, 141--151.
+
+\bibitem{Crawford}
+J.~M. Crawford, M.~L. Ginsberg, E.~M. Luks and A.~Roy, Symmetry-breaking
+predicates for search problems, in \emph{Proc. KR'96}, Morgan Kaufmann, 1996,
+148--159.
+
+\bibitem{LratCheck}
+L.~Cruz-Filipe, M.~J.~H. Heule, W.~A. Hunt~Jr., M.~Kaufmann and
+P.~Schneider-Kamp, Efficient certified RAT verification, in \emph{CADE 26},
+Lecture Notes in Comput. Sci. 10395, Springer, 2017, 220--236.
+
+\bibitem{BreakID}
+J.~Devriendt, B.~Bogaerts, M.~Bruynooghe and M.~Denecker, Improved static
+symmetry breaking for SAT, in \emph{SAT 2016}, Lecture Notes in Comput. Sci.
+9710, Springer, 2016, 104--122.
+
+\bibitem{KellerE2E}
+J.~Gallicchio, C.~Codel, J.~Avigad and M.~J.~H. Heule, An end-to-end
+verification of Keller's conjecture, in \emph{ITP 2026}, LIPIcs \textbf{382},
+2026, 26:1--26:20.
+
+\bibitem{HeuleHuntWetzler}
+M.~J.~H. Heule, W.~A. Hunt~Jr. and N.~Wetzler, Expressing symmetry breaking
+in DRAT proofs, in \emph{CADE-25}, Lecture Notes in Comput. Sci. 9195,
+Springer, 2015, 591--606.
+
+\bibitem{SMS}
+M.~Kirchweger and S.~Szeider, SAT modulo symmetries for graph generation, in
+\emph{CP 2021}, LIPIcs \textbf{210}, 2021, 34:1--34:16.
+
+\bibitem{LeanCSP}
+P.~Manrique and S.~Szeider, LeanCSP: a framework for certifying constraint
+reformulation and solving in Lean, preprint, 2026, arXiv:2607.28459.
+
+\bibitem{Hexagons}
+T.~Maciejewski, If Conway's 99-graph exists, it has at least 209,781 induced
+hexagons, preprint, Zenodo, 2026,
+\href{https://doi.org/10.5281/zenodo.22020005}{doi:10.5281/zenodo.22020005}.
+
+\bibitem{Narvaez}
+D.~E. Narv\'aez, Formalizing CNF SAT symmetry breaking in PVS, in \emph{NASA
+Formal Methods (NFM 2019)}, Lecture Notes in Comput. Sci. 11460, Springer,
+2019, 341--354.
+
+\bibitem{Mathlib}
+The mathlib Community, The Lean mathematical library, in \emph{Proc. CPP
+2020}, ACM, 2020, 367--381.
+
+\bibitem{Lean4}
+L.~de Moura and S.~Ullrich, The Lean~4 theorem prover and programming
+language, in \emph{CADE 28}, Lecture Notes in Comput. Sci. 12699, Springer,
+2021, 625--635.
+
+\bibitem{EmptyHexagon}
+B.~Subercaseaux, W.~Nawrocki, J.~Gallicchio, C.~Codel, M.~Carneiro and
+M.~J.~H. Heule, Formal verification of the empty hexagon number, in
+\emph{ITP 2024}, LIPIcs \textbf{309}, 2024, 35:1--35:19.
+
+\bibitem{Tarski}
+B.~Subercaseaux and B.~Przybocki, A SAT attack on Tarski's high school
+algebra problem, preprint, 2026, arXiv:2608.08421.
+
+\bibitem{CakeLpr}
+Y.~K. Tan, M.~J.~H. Heule and M.~O. Myreen, Verified propagation redundancy
+and compositional UNSAT checking in CakeML, \emph{Int. J. Softw. Tools
+Technol. Transf.} \textbf{25} (2023), 167--184.
+
+\bibitem{DratTrim}
+N.~Wetzler, M.~J.~H. Heule and W.~A. Hunt~Jr., DRAT-trim: efficient checking
+and trimming using expressive clausal proofs, in \emph{SAT 2014}, Lecture
+Notes in Comput. Sci. 8561, Springer, 2014, 422--429.
+
+\end{thebibliography}
+
+\end{document}
